@@ -86,14 +86,12 @@ func (s *stueckLeser) Read(p []byte) (int, error) {
 }
 
 func (s *stueckLeser) zeile() (string, error) {
-	z, err := s.r.ReadString('\n')
-	if err != nil {
+	// ReadSlice liest hoechstens den Puffer (64 KiB) und legt nichts neu an.
+	z, err := s.r.ReadSlice('\n')
+	if err != nil || len(z) > 4096 {
 		return "", errStueck
 	}
-	if len(z) > 4096 {
-		return "", errStueck
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(z, "\n"), "\r"), nil
+	return strings.TrimSuffix(strings.TrimSuffix(string(z), "\n"), "\r"), nil
 }
 
 func (s *stueckLeser) stueckKopf() error {

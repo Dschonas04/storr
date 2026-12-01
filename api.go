@@ -76,6 +76,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.Header().Set("x-amz-request-id", id)
 	a.Header().Set("Server", "Storr")
 	zugriff := "-"
+	gesundheit := r.URL.Path == "/storr/gesund" || strings.HasPrefix(r.URL.Path, "/minio/health/")
 	defer func() {
 		if p := recover(); p != nil {
 			log.Printf("Absturz in %s %s: %v", r.Method, r.URL.Path, p)
@@ -83,11 +84,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				schreibeFehler(a, r, fehlerIntern, id)
 			}
 		}
+		if gesundheit {
+			return
+		}
 		log.Printf("%s %s %s %d %d %s %s", zugriff, r.Method, r.URL.Path, a.status, a.bytes, time.Since(start).Round(time.Millisecond), id)
 	}()
 
 	// Gesundheit ohne Unterschrift, fuer Docker und Caddy.
-	if r.URL.Path == "/storr/gesund" || r.URL.Path == "/minio/health/live" || r.URL.Path == "/minio/health/ready" {
+	if gesundheit {
 		a.WriteHeader(http.StatusOK)
 		return
 	}
@@ -586,7 +590,9 @@ func setzeKoepfe(w http.ResponseWriter, o *Objekt) {
 		h.Set(k, v)
 	}
 	// Ein gespeichertes Objekt soll im Browser nie als Seite des Dienstes laufen.
+	// sandbox entzieht HTML oder SVG Skripte und Herkunft.
 	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
 }
 
 func (s *Server) lies(w http.ResponseWriter, r *http.Request, eimer, schluessel string) *S3Fehler {

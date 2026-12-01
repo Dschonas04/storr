@@ -158,3 +158,11 @@ func TestPfadeBleibenImOrdner(t *testing.T) {
 		t.Fatal("bei falschem Hash trotzdem gespeichert")
 	}
 }
+
+func TestLangeZeile(t *testing.T) {
+	u := &Unterschrift{Nutzlast: gestueckeltOffen}
+	lang := strings.Repeat("a", 1<<20)
+	if _, err := io.ReadAll(neuStueckLeser(strings.NewReader(lang), u)); err != errStueck {
+		t.Fatalf("lange Zeile: %v", err)
+	}
+}
