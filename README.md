@@ -15,6 +15,30 @@ Gedacht als Ersatz für MinIO im Homelab: Nexora legt dort Anhänge ab, `mc` und
 Bewusst nicht: Versionierung, Richtlinien, Replikation, serverseitige Verschlüsselung, Signature V2, Weboberfläche.
 TLS übernimmt der vorgeschaltete Proxy (Caddy).
 
+## Installation
+
+Container (linux/amd64 und linux/arm64), gleich auf GitHub und Docker Hub:
+
+```bash
+docker pull ghcr.io/dschonas04/storr:latest   # oder dschohnas/storr:latest
+```
+
+| Tag | Inhalt |
+|---|---|
+| `latest`, `rust`, `2.0`, `2.0.0` | Rust-Fassung (aktuell) |
+| `go`, `1.0`, `1.0.1` | Go-Fassung, Zweig `go`, gleiches Ablageformat |
+
+Einzelprogramm ohne Container: unter [Releases](https://github.com/Dschonas04/storr/releases) für Linux (statisch, x86_64/arm64),
+macOS (Intel/Apple) und Windows, Prüfsummen in `SHA256SUMS`.
+
+```bash
+tar xzf storr-2.0.0-x86_64-unknown-linux-musl.tar.gz
+STORR_ZUGRIFF=admin STORR_GEHEIMNIS=$(openssl rand -hex 20) STORR_DATEN=./daten \
+  ./storr-2.0.0-x86_64-unknown-linux-musl/storr
+```
+
+Beide Fassungen lesen denselben Datenordner, ein Wechsel ist nur ein Tausch des Programms.
+
 ## Betrieb
 
 | Variable | Bedeutung | Vorgabe |

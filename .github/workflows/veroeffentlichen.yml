@@ -1,0 +1,203 @@
+# Veröffentlicht Storr (Rust) bei einem Tag v2.*:
+#
+# - Container für linux/amd64 und linux/arm64 auf ghcr.io/dschonas04/storr und,
+#   sobald DOCKERHUB_USERNAME und DOCKERHUB_TOKEN gesetzt sind, auf Docker Hub.
+#   Tags: 2.0.0, 2.0, latest und rust.
+# - Einzelprogramme für Linux (statisch, musl), macOS und Windows als Anhang
+#   am Release, dazu SHA256SUMS.
+#
+# Die Go-Fassung 1.x liegt auf dem Zweig go und veröffentlicht sich dort mit
+# eigenem Workflow (Tag v1.*, Container-Tag go). latest bleibt bei Rust.
+name: veröffentlichen
+
+on:
+  push:
+    tags: ['v2.*', 'v3.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: veroeffentlichen-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  container:
+    name: Container
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Besitzer klein schreiben
+        env:
+          OWNER_RAW: ${{ github.repository_owner }}
+        run: echo "OWNER=${OWNER_RAW,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Bei ghcr.io anmelden
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bei Docker Hub anmelden
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      - name: Ziele
+        id: ziele
+        run: |
+          {
+            echo "liste<<ENDE"
+            echo "ghcr.io/${OWNER}/storr"
+            if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+              echo "docker.io/${DOCKERHUB_USERNAME,,}/storr"
+            fi
+            echo "ENDE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Namen und Tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.ziele.outputs.liste }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=rust,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
+
+      - name: Bauen und hochladen
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/${{ env.OWNER }}/storr:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ env.OWNER }}/storr:buildcache,mode=max
+
+      - name: Beschreibung auf Docker Hub
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' && startsWith(github.ref, 'refs/tags/v')
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+          repository: ${{ env.DOCKERHUB_USERNAME }}/storr
+          short-description: "Kleiner S3-kompatibler Objektspeicher (Rust, 2,4 MB), Ersatz für MinIO im Homelab."
+          readme-filepath: README.md
+
+  programme:
+    name: ${{ matrix.ziel }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ziel: x86_64-unknown-linux-musl, os: ubuntu-latest, musl: true }
+          - { ziel: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, musl: true }
+          - { ziel: x86_64-apple-darwin, os: macos-latest }
+          - { ziel: aarch64-apple-darwin, os: macos-latest }
+          - { ziel: x86_64-pc-windows-msvc, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.ziel }}
+
+      - name: musl
+        if: matrix.musl
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+
+      - name: Testen
+        if: matrix.ziel != 'x86_64-apple-darwin' && runner.os != 'Windows'
+        run: cargo test --release --locked
+
+      - name: Bauen
+        run: cargo build --release --locked --target ${{ matrix.ziel }}
+
+      - name: Packen
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="storr-${version}-${{ matrix.ziel }}"
+          mkdir "$name"
+          cp README.md LICENSE "$name/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.ziel }}/release/storr.exe" "$name/"
+            7z a -tzip "$name.zip" "$name" >/dev/null
+          else
+            cp "target/${{ matrix.ziel }}/release/storr" "$name/"
+            tar czf "$name.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.ziel }}
+          path: |
+            storr-*.tar.gz
+            storr-*.zip
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [container, programme]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist && sha256sum storr-* > SHA256SUMS && cd ..
+          version="${TAG#v}"
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          cat > notizen.md <<EOF
+          Storr ${version} (Rust).
+
+          Container (linux/amd64, linux/arm64):
+
+              docker pull ghcr.io/${owner}/storr:${version}
+              docker pull dschohnas/storr:${version}
+
+          Einzelprogramme für Linux (statisch), macOS und Windows hängen unten an, Prüfsummen in SHA256SUMS.
+          Die Go-Fassung steht unter den Releases v1.x und im Container-Tag \`go\`.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file notizen.md
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" --title "Storr $version" --notes-file notizen.md --verify-tag --latest dist/*
+          fi

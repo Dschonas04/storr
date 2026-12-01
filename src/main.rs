@@ -22,7 +22,6 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::signal::unix::{SignalKind, signal};
 
 use speicher::Speicher;
 
@@ -202,7 +201,8 @@ async fn main() {
         }
     });
 
-    let mut term = signal(SignalKind::terminate()).unwrap_or_else(|e| abbruch(e));
+    let term = sigterm();
+    tokio::pin!(term);
     loop {
         tokio::select! {
             verbindung = lauscher.accept() => {
@@ -218,7 +218,7 @@ async fn main() {
                         .await;
                 });
             }
-            _ = term.recv() => {
+            _ = &mut term => {
                 eprintln!("SIGTERM, Storr endet");
                 // Halbfertige Uploads liegen in tmp/ und werden beim Start entfernt.
                 return;
@@ -226,4 +226,18 @@ async fn main() {
             _ = tokio::signal::ctrl_c() => return,
         }
     }
+}
+
+/// Wartet auf SIGTERM (docker stop, systemd). Windows kennt das Signal nicht,
+/// dort beendet nur Strg+C.
+#[cfg(unix)]
+async fn sigterm() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).unwrap_or_else(|e| abbruch(e));
+    term.recv().await;
+}
+
+#[cfg(not(unix))]
+async fn sigterm() {
+    std::future::pending::<()>().await;
 }
