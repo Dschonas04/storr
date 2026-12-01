@@ -3,6 +3,16 @@
 Kleiner S3-kompatibler Objektspeicher in Go, ohne Abhängigkeiten außer der Standardbibliothek.
 Gedacht als Ersatz für MinIO im Homelab: Nexora legt dort Anhänge ab, `mc` und `rclone` funktionieren ebenfalls.
 
+> Dies ist die Go-Fassung (1.x, Zweig `go`). Aktuell ist die Rust-Fassung auf `main` (2.x); beide nutzen dasselbe Ablageformat.
+
+## Installation
+
+```bash
+docker pull ghcr.io/dschonas04/storr:go   # oder dschohnas/storr:go
+```
+
+Einzelprogramme für Linux, macOS und Windows (amd64, arm64) unter [Releases](https://github.com/Dschonas04/storr/releases) (v1.x).
+
 ## Was Storr kann
 
 - Signature V4 (Authorization-Kopf und vorsignierte Adressen), auch gestückelt signierte Uploads (`aws-chunked`)
