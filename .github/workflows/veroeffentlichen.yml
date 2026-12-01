@@ -83,6 +83,8 @@ jobs:
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Bauen und hochladen
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -154,7 +156,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.ziel }}
+          name: programm-${{ matrix.ziel }}
           path: |
             storr-*.tar.gz
             storr-*.zip
@@ -174,6 +176,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
+          pattern: programm-*
           merge-multiple: true
 
       - name: Release anlegen

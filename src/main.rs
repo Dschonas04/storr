@@ -7,6 +7,7 @@
 
 mod api;
 mod fehler;
+mod metriken;
 mod signatur;
 mod speicher;
 mod stueckelung;
@@ -25,7 +26,7 @@ use tokio::net::TcpListener;
 
 use speicher::Speicher;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Ein Zugang. Eimer leer oder "*" heißt: alle Eimer, dazu das Recht, Eimer
 /// zu löschen.
@@ -40,21 +41,34 @@ pub struct Schluessel {
 }
 
 impl Schluessel {
+    /// Zugang ohne Eimer-Beschränkung: darf alle Eimer und Eimer löschen.
     pub fn alle(&self) -> bool {
         self.eimer.is_empty() || self.eimer.iter().any(|e| e == "*")
     }
+    /// Ob der Zugang auf diesen Eimer zugreifen darf.
     pub fn darf(&self, eimer: &str) -> bool {
         self.alle() || self.eimer.iter().any(|e| e == eimer)
     }
 }
 
+/// Alles, was jede Anfrage braucht; einmal beim Start gebaut und per Arc an
+/// die Verbindungen verteilt.
 pub struct Server {
+    /// Ablage und Index der Objekte.
     pub speicher: Arc<Speicher>,
+    /// Zugänge nach Zugriffsschlüssel (Access Key).
     pub zugaenge: HashMap<String, Arc<Schluessel>>,
+    /// Region, die in Signaturen erwartet und an Klienten gemeldet wird.
     pub region: String,
+    /// Größtes erlaubtes Objekt in Bytes.
     pub max_groesse: u64,
+    /// Zähler für /storr/metriken.
+    pub metriken: metriken::Zaehler,
+    /// Token für /storr/metriken; None heißt: ohne Anmeldung abrufbar.
+    pub metriken_token: Option<String>,
 }
 
+/// Umgebungsvariable mit Vorgabe; leer zählt wie nicht gesetzt.
 fn umgebung(name: &str, vorgabe: &str) -> String {
     std::env::var(name)
         .ok()
@@ -62,6 +76,7 @@ fn umgebung(name: &str, vorgabe: &str) -> String {
         .unwrap_or_else(|| vorgabe.to_string())
 }
 
+/// Meldung ausgeben und mit Status 1 enden, für Fehler beim Start.
 fn abbruch(meldung: impl std::fmt::Display) -> ! {
     eprintln!("storr: {meldung}");
     std::process::exit(1)
@@ -88,7 +103,10 @@ fn lade_zugaenge() -> Result<HashMap<String, Arc<Schluessel>>, String> {
             }),
         );
     }
-    if let Some(pfad) = std::env::var("STORR_SCHLUESSEL").ok().filter(|p| !p.is_empty()) {
+    if let Some(pfad) = std::env::var("STORR_SCHLUESSEL")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
         let b = std::fs::read(&pfad).map_err(|e| format!("STORR_SCHLUESSEL {pfad}: {e}"))?;
         let l: Vec<Schluessel> =
             serde_json::from_slice(&b).map_err(|e| format!("STORR_SCHLUESSEL: {e}"))?;
@@ -137,6 +155,9 @@ fn gesund(adresse: &str) -> i32 {
     }
 }
 
+/// Start: Argumente (--version, --gesund), Einstellungen aus der Umgebung,
+/// Zugänge und Speicher laden, dann Verbindungen annehmen, bis SIGTERM oder
+/// Strg+C kommt. Jede Verbindung läuft in einer eigenen Tokio-Aufgabe.
 #[tokio::main]
 async fn main() {
     let adresse = umgebung("STORR_ADRESSE", ":9000");
@@ -172,6 +193,10 @@ async fn main() {
         zugaenge,
         region,
         max_groesse,
+        metriken: metriken::Zaehler::neu(),
+        metriken_token: std::env::var("STORR_METRIKEN_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty()),
     });
     let bind = if adresse.starts_with(':') {
         format!("0.0.0.0{adresse}")

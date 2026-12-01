@@ -49,20 +49,25 @@ impl Zugaenge for Server {
     }
 }
 
+/// Leerer Antwortrumpf.
 fn leer() -> Koerper {
     Empty::new().map_err(|n| match n {}).boxed()
 }
 
+/// Antwortrumpf aus fertigen Bytes.
 fn voll(b: impl Into<Bytes>) -> Koerper {
     Full::new(b.into()).map_err(|n| match n {}).boxed()
 }
 
+/// Antwort mit Status und Rumpf.
 fn antwort(status: u16, koerper: Koerper) -> Antwort {
     let mut r = Response::new(koerper);
     *r.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     r
 }
 
+/// Setzt einen Kopf; ungültige Namen oder Werte werden still verworfen statt
+/// die Antwort scheitern zu lassen.
 fn setze(r: &mut Antwort, k: &str, v: &str) {
     if let (Ok(k), Ok(v)) = (
         HeaderName::from_bytes(k.as_bytes()),
@@ -72,6 +77,7 @@ fn setze(r: &mut Antwort, k: &str, v: &str) {
     }
 }
 
+/// Maskiert Text für XML (& < > " ').
 pub fn esc(s: &str) -> String {
     let mut b = String::with_capacity(s.len());
     for c in s.chars() {
@@ -90,6 +96,7 @@ pub fn esc(s: &str) -> String {
     b
 }
 
+/// XML-Antwort mit Kopfzeile und passendem content-type.
 fn xml(status: u16, inhalt: String) -> Antwort {
     let mut r = antwort(
         status,
@@ -101,6 +108,8 @@ fn xml(status: u16, inhalt: String) -> Antwort {
     r
 }
 
+/// Fehlerantwort im S3-Format (Code, Message, Resource, RequestId). Bei HEAD
+/// ohne Rumpf, wie S3 es tut.
 fn fehler_antwort(f: &S3Fehler, pfad: &str, id: &str, kopf: bool) -> Antwort {
     if kopf {
         let mut r = antwort(f.status, leer());
@@ -118,10 +127,13 @@ fn fehler_antwort(f: &S3Fehler, pfad: &str, id: &str, kopf: bool) -> Antwort {
     )
 }
 
+/// Zeit im Format, das S3 in Listen verwendet (Millisekunden, Z).
 fn iso(t: &DateTime<Utc>) -> String {
     t.format(ZEIT_ISO).to_string()
 }
 
+/// Prozent-Dekodierung; `plus` wandelt + in Leerzeichen (nur in der Query).
+/// Ungültiges UTF-8 ergibt None und damit einen Fehler.
 fn dekodiere(s: &str, plus: bool) -> Option<String> {
     let s = if plus {
         s.replace('+', " ")
@@ -134,6 +146,7 @@ fn dekodiere(s: &str, plus: bool) -> Option<String> {
         .map(|c| c.into_owned())
 }
 
+/// Zerlegt die Query in dekodierte Paare, Reihenfolge bleibt erhalten.
 fn zerlege_query(q: &str) -> Option<Vec<(String, String)>> {
     q.split('&')
         .filter(|t| !t.is_empty())
@@ -155,29 +168,42 @@ struct Kontext<'a> {
 }
 
 impl Kontext<'_> {
+    /// Wert eines Query-Parameters.
     fn q(&self, k: &str) -> Option<&str> {
         self.query
             .iter()
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.as_str())
     }
+    /// Ob ein Query-Parameter vorhanden ist (auch ohne Wert, etwa ?uploads).
     fn hat(&self, k: &str) -> bool {
         self.query.iter().any(|(n, _)| n == k)
     }
+    /// Kopfwert als Text.
     fn kopf(&self, k: &str) -> Option<&str> {
         self.koepfe.get(k).and_then(|v| v.to_str().ok())
     }
 }
 
+/// Einstieg für jede HTTP-Anfrage: Gesundheit und Kennzahlen direkt, alles
+/// andere über Signaturprüfung und `verteile`. Danach Anfrage-ID setzen,
+/// Kennzahlen verbuchen und eine Zeile ins Zugriffsprotokoll schreiben.
 pub async fn bediene(s: Arc<Server>, req: Request<Incoming>) -> Result<Antwort, Infallible> {
     let start = Instant::now();
     let id = speicher::zufall_hex(8).to_uppercase();
     let methode = req.method().clone();
     let roh = req.uri().path().to_string();
+    // Gesundheit und Kennzahlen laufen an der S3-Signatur vorbei: Docker,
+    // Caddy und Prometheus haben keine S3-Zugangsdaten.
     let gesund = roh == "/storr/gesund" || roh.starts_with("/minio/health/");
+    let metriken = roh == "/storr/metriken";
+    // Für die Kennzahlen: angekündigte Größe des Rumpfs, bevor req verbraucht wird.
+    let rein = laenge(req.headers());
     let mut zugriff = "-".to_string();
     let mut r = if gesund {
         antwort(200, leer())
+    } else if metriken {
+        metriken_antwort(&s, &req)
     } else {
         match vorbereiten(&s, req) {
             Ok(k) => {
@@ -194,17 +220,66 @@ pub async fn bediene(s: Arc<Server>, req: Request<Incoming>) -> Result<Antwort, 
     };
     setze(&mut r, "x-amz-request-id", &id);
     setze(&mut r, "server", "Storr");
-    if !gesund {
-        eprintln!(
-            "{} {zugriff} {methode} {roh} {} {}ms {id}",
-            Utc::now().format("%Y-%m-%d %H:%M:%S"),
-            r.status().as_u16(),
-            start.elapsed().as_millis()
-        );
+    if gesund || metriken {
+        return Ok(r);
     }
+    s.metriken.verbuche(
+        methode.as_str(),
+        r.status().as_u16(),
+        start.elapsed().as_secs_f64(),
+        rein,
+        laenge(r.headers()),
+    );
+    // Zugriffsprotokoll: Zeit, Zugang, Methode, Pfad, Status, Dauer, Anfrage-ID.
+    eprintln!(
+        "{} {zugriff} {methode} {roh} {} {}ms {id}",
+        Utc::now().format("%Y-%m-%d %H:%M:%S"),
+        r.status().as_u16(),
+        start.elapsed().as_millis()
+    );
     Ok(r)
 }
 
+/// content-length eines Kopfsatzes, 0 wenn er fehlt (gestückelte Uploads,
+/// Streaming-Antworten ohne Länge).
+fn laenge(h: &HeaderMap) -> u64 {
+    h.get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// GET /storr/metriken: Kennzahlen im Prometheus-Format. Mit gesetztem
+/// STORR_METRIKEN_TOKEN nur mit passendem Bearer-Token; der Vergleich läuft in
+/// konstanter Zeit, damit das Token nicht über Antwortzeiten zu erraten ist.
+fn metriken_antwort(s: &Server, req: &Request<Incoming>) -> Antwort {
+    if req.method() != Method::GET {
+        return antwort(405, leer());
+    }
+    if let Some(token) = &s.metriken_token {
+        let gegeben = req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !signatur::gleich(gegeben, token) {
+            let mut r = antwort(401, leer());
+            setze(&mut r, "www-authenticate", "Bearer");
+            return r;
+        }
+    }
+    let mut r = antwort(200, voll(s.metriken.text(crate::VERSION, &s.speicher)));
+    setze(
+        &mut r,
+        "content-type",
+        "text/plain; version=0.0.4; charset=utf-8",
+    );
+    r
+}
+
+/// Zerlegt die Anfrage und prüft die Signatur. Danach steht fest, welcher
+/// Zugang fragt; was er darf, entscheidet erst `verteile`.
 fn vorbereiten(s: &Server, req: Request<Incoming>) -> Result<Kontext<'_>, S3Fehler> {
     let (teile, koerper) = req.into_parts();
     let pfad = dekodiere(teile.uri.path(), false).ok_or(fehler::PFAD)?;
@@ -230,6 +305,7 @@ fn vorbereiten(s: &Server, req: Request<Incoming>) -> Result<Kontext<'_>, S3Fehl
     })
 }
 
+/// Pfad-Adressierung: /eimer/schlüssel/mit/schrägstrichen → (eimer, schlüssel).
 fn zerlege_pfad(p: &str) -> (String, String) {
     let p = p.strip_prefix('/').unwrap_or(p);
     match p.split_once('/') {
@@ -238,6 +314,8 @@ fn zerlege_pfad(p: &str) -> (String, String) {
     }
 }
 
+/// Rechte prüfen (Eimer erlaubt? nur lesen?) und an Dienst, Eimer oder
+/// Objekt weiterreichen.
 async fn verteile(k: Kontext<'_>) -> Ergebnis {
     let (eimer, schluessel) = zerlege_pfad(&k.pfad);
     let sch = &k.u.schluessel;
@@ -258,6 +336,7 @@ async fn verteile(k: Kontext<'_>) -> Ergebnis {
 
 // ---- Dienst ----
 
+/// GET / : alle Eimer, die der Zugang sehen darf (ListBuckets).
 fn dienst(k: &Kontext) -> Ergebnis {
     if k.methode != Method::GET {
         return Err(fehler::METHODE);
@@ -281,6 +360,8 @@ fn dienst(k: &Kontext) -> Ergebnis {
 
 // ---- Eimer ----
 
+/// Anfragen an einen Eimer: anlegen, prüfen, löschen, auflisten, Region,
+/// laufende Uploads und Mehrfachlöschen.
 async fn eimer_anfrage(mut k: Kontext<'_>, name: &str) -> Ergebnis {
     let sp = &k.s.speicher;
     match k.methode {
@@ -388,6 +469,8 @@ async fn eimer_anfrage(mut k: Kontext<'_>, name: &str) -> Ergebnis {
     liste(&k, name)
 }
 
+/// ListObjects V1 und V2: Präfix, Trenner (gemeinsame Präfixe), Blättern über
+/// marker bzw. continuation-token und max-keys (höchstens 1000).
 fn liste(k: &Kontext, name: &str) -> Ergebnis {
     let v2 = k.q("list-type") == Some("2");
     let mut max = 1000usize;
@@ -492,6 +575,8 @@ fn elemente<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     l
 }
 
+/// Gegenstück zu `esc` für die wenigen XML-Rümpfe, die Storr liest; nur die
+/// fünf Standard-Entitäten und numerische Zeichenreferenzen.
 fn unesc(s: &str) -> Option<String> {
     let mut b = String::with_capacity(s.len());
     let mut rest = s;
@@ -518,6 +603,8 @@ fn unesc(s: &str) -> Option<String> {
     Some(b)
 }
 
+/// POST ?delete: bis zu 1000 Objekte in einem Rutsch löschen, Ergebnis je
+/// Objekt (oder nur Fehler im Quiet-Modus).
 async fn loesche_mehrere(mut k: Kontext<'_>, name: &str) -> Ergebnis {
     let roh = lies_klein(&mut k, 2 << 20).await?;
     let text = String::from_utf8(roh).map_err(|_| fehler::XML)?;
@@ -597,6 +684,8 @@ async fn nimm_an(k: &mut Kontext<'_>, senke: &mut Senke) -> Result<(), S3Fehler>
     Ok(())
 }
 
+/// Liest einen kleinen Rumpf (XML) ganz in den Speicher, mit Obergrenze und
+/// Prüfung der Nutzlast-Signatur.
 async fn lies_klein(k: &mut Kontext<'_>, max: u64) -> Result<Vec<u8>, S3Fehler> {
     let mit_sha = signatur::ist_hash(&k.u.nutzlast);
     let mut senke = Senke::neu(Ziel::Puffer(Vec::new()), max, mit_sha);
@@ -637,6 +726,8 @@ async fn in_datei(k: &mut Kontext<'_>) -> Result<(PathBuf, u64, [u8; 16]), S3Feh
     Ok((pfad, senke.anzahl, senke.md5()))
 }
 
+/// Inhaltstyp und die zu speichernden Köpfe (x-amz-meta-* und GESPEICHERT)
+/// aus einer schreibenden Anfrage.
 fn metadaten(h: &HeaderMap) -> (String, BTreeMap<String, String>) {
     let typ = h
         .get("content-type")
@@ -658,6 +749,8 @@ fn metadaten(h: &HeaderMap) -> (String, BTreeMap<String, String>) {
 
 // ---- Objekte ----
 
+/// Anfragen an ein Objekt: lesen, Kopf, schreiben, kopieren, löschen und die
+/// Multipart-Schritte (anlegen, Teil, Teile auflisten, abschließen, abbrechen).
 async fn objekt_anfrage(mut k: Kontext<'_>, eimer: &str, schluessel: &str) -> Ergebnis {
     if !speicher::gueltiger_schluessel(schluessel) {
         return Err(fehler::SCHLUESSEL_NAME);
@@ -740,6 +833,9 @@ async fn objekt_anfrage(mut k: Kontext<'_>, eimer: &str, schluessel: &str) -> Er
     }
 }
 
+/// Die Köpfe, die zu jedem gelesenen Objekt gehören: Typ, Länge, ETag,
+/// Änderungszeit, gespeicherte Metadaten. Dazu eine CSP-Sandbox, damit im
+/// Browser geöffnete HTML-Objekte keine Skripte im Namen von Storr ausführen.
 fn objekt_koepfe(r: &mut Antwort, o: &Objekt) {
     setze(
         r,
@@ -770,6 +866,8 @@ fn objekt_koepfe(r: &mut Antwort, o: &Objekt) {
     );
 }
 
+/// Ob ein ETag in einer If-Match/If-None-Match-Liste steht (mit und ohne
+/// Anführungszeichen, * passt immer).
 fn etag_passt(liste: &str, etag: &str) -> bool {
     liste
         .split(',')
@@ -808,6 +906,8 @@ fn bereich(rg: &str, groesse: u64) -> Result<(u64, u64), S3Fehler> {
     Ok((von, bis))
 }
 
+/// GET/HEAD auf ein Objekt mit Bedingungen (If-Match, If-None-Match,
+/// If-Modified-Since, If-Unmodified-Since) und Range; der Rumpf wird gestreamt.
 async fn lies(k: &Kontext<'_>, eimer: &str, schluessel: &str) -> Ergebnis {
     let (o, datei) = k.s.speicher.oeffne_objekt(eimer, schluessel)?;
     let etag = format!("\"{}\"", o.etag);
@@ -887,6 +987,9 @@ async fn lies(k: &Kontext<'_>, eimer: &str, schluessel: &str) -> Ergebnis {
     Ok(r)
 }
 
+/// PUT mit x-amz-copy-source: kopiert ein Objekt, auch zwischen Eimern, wenn
+/// der Zugang beide darf. Metadaten werden übernommen oder ersetzt
+/// (x-amz-metadata-directive).
 async fn kopiere(k: &Kontext<'_>, eimer: &str, schluessel: &str) -> Ergebnis {
     let quelle = k
         .kopf("x-amz-copy-source")
@@ -943,6 +1046,8 @@ async fn kopiere(k: &Kontext<'_>, eimer: &str, schluessel: &str) -> Ergebnis {
     ))
 }
 
+/// PUT ?partNumber&uploadId: nimmt ein Teil eines Multipart-Uploads an.
+/// UploadPartCopy wird nicht unterstützt.
 async fn teil(k: &mut Kontext<'_>, eimer: &str, schluessel: &str, id: &str) -> Ergebnis {
     if k.kopf("x-amz-copy-source").is_some() {
         return Err(fehler::NICHT_UNTERSTUETZT);
@@ -960,6 +1065,7 @@ async fn teil(k: &mut Kontext<'_>, eimer: &str, schluessel: &str, id: &str) -> E
     Ok(r)
 }
 
+/// GET ?uploadId: bisher abgelegte Teile eines Uploads (ListParts).
 fn liste_teile(k: &Kontext<'_>, eimer: &str, schluessel: &str, id: &str) -> Ergebnis {
     let u = k.s.speicher.upload(eimer, schluessel, id)?;
     let mut b = format!(
@@ -980,6 +1086,8 @@ fn liste_teile(k: &Kontext<'_>, eimer: &str, schluessel: &str, id: &str) -> Erge
     Ok(xml(200, b))
 }
 
+/// POST ?uploadId: schließt einen Multipart-Upload nach der Teileliste im
+/// Rumpf ab.
 async fn schliesse(k: &mut Kontext<'_>, eimer: &str, schluessel: &str, id: &str) -> Ergebnis {
     let u = k.s.speicher.upload(eimer, schluessel, id)?;
     let roh = lies_klein(k, 4 << 20).await?;

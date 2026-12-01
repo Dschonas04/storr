@@ -46,6 +46,9 @@ pub trait Zugaenge {
     fn schluessel(&self, zugriff: &str) -> Option<Arc<Schluessel>>;
 }
 
+/// Prüft eine Anfrage nach Signature V4, entweder über den Authorization-Kopf
+/// oder als vorsignierte Adresse (X-Amz-Signature in der Query). Ohne beides:
+/// AccessDenied, denn anonyme Zugriffe gibt es in Storr nicht.
 pub fn pruefe(
     z: &impl Zugaenge,
     a: &Anfrage,
@@ -61,20 +64,26 @@ pub fn pruefe(
     Err(fehler::ZUGRIFF)
 }
 
+/// Erster Wert eines Query-Parameters.
 fn wert<'a>(q: &'a [(String, String)], k: &str) -> Option<&'a str> {
     q.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
 }
 
+/// Kopfwert als Text, falls vorhanden und gültiges ASCII.
 fn kopf<'a>(h: &'a HeaderMap, k: &str) -> Option<&'a str> {
     h.get(k).and_then(|v| v.to_str().ok())
 }
 
+/// Zeitstempel im Format 20261201T123456Z.
 fn zeit_lesen(s: &str) -> Option<DateTime<Utc>> {
     NaiveDateTime::parse_from_str(s, ZEIT_FORMAT)
         .ok()
         .map(|n| n.and_utc())
 }
 
+/// Signatur aus dem Authorization-Kopf: Zugang, Bereich (Datum/Region/s3/
+/// aws4_request), Zeitabweichung höchstens 15 Minuten, dann die kanonische
+/// Anfrage nachbauen und die Unterschrift in konstanter Zeit vergleichen.
 pub fn pruefe_kopf(
     z: &impl Zugaenge,
     a: &Anfrage,
@@ -137,6 +146,9 @@ pub fn pruefe_kopf(
     })
 }
 
+/// Signatur einer vorsignierten Adresse: wie beim Kopf, aber alles steht in
+/// der Query, die Nutzlast ist UNSIGNED-PAYLOAD und die Gültigkeit
+/// (X-Amz-Expires, höchstens 7 Tage) wird gegen die Ausstellungszeit geprüft.
 pub fn pruefe_vorsigniert(
     z: &impl Zugaenge,
     a: &Anfrage,
@@ -213,6 +225,9 @@ fn zerlege_berechtigung(c: &str) -> Option<(&str, &str)> {
     Some((zugriff, bereich))
 }
 
+/// Die kanonische Anfrage nach AWS: Methode, kodierter Pfad, sortierte Query,
+/// signierte Köpfe klein geschrieben, ihre Namen und der Hash der Nutzlast,
+/// jeweils durch Zeilenumbruch getrennt.
 fn kanonische_anfrage(a: &Anfrage, query: &str, signiert: &[&str], nutzlast: &str) -> String {
     let mut b = String::with_capacity(512);
     b.push_str(a.methode);
@@ -234,6 +249,8 @@ fn kanonische_anfrage(a: &Anfrage, query: &str, signiert: &[&str], nutzlast: &st
     b
 }
 
+/// Kopfwert für die Signatur: mehrere gleichnamige Köpfe mit Komma verbunden,
+/// Leerraum zusammengezogen.
 fn kopf_wert(h: &HeaderMap, name: &str) -> String {
     h.get_all(name)
         .iter()
@@ -247,6 +264,8 @@ fn kopf_wert(h: &HeaderMap, name: &str) -> String {
         .join(",")
 }
 
+/// Query für die Signatur: Schlüssel und Werte kodiert, sortiert; `ohne` lässt
+/// bei vorsignierten Adressen X-Amz-Signature selbst weg.
 fn kanonische_query(q: &[(String, String)], ohne: Option<&str>) -> String {
     let mut teile: Vec<(String, String)> = q
         .iter()
@@ -282,6 +301,7 @@ pub fn kodiere(s: &str, schraegstrich: bool) -> String {
     b
 }
 
+/// Der Text, über den unterschrieben wird (String to Sign).
 fn zu_signieren(zeit: DateTime<Utc>, bereich: &str, kanonisch: &str) -> String {
     format!(
         "{ALGORITHMUS}\n{}\n{bereich}\n{}",
@@ -290,6 +310,8 @@ fn zu_signieren(zeit: DateTime<Utc>, bereich: &str, kanonisch: &str) -> String {
     )
 }
 
+/// Leitet den Signaturschlüssel ab: HMAC-Kette über Datum, Region, Dienst und
+/// aws4_request, Startwert "AWS4" + Geheimnis.
 pub fn ableiten(geheimnis: &str, bereich: &str) -> Vec<u8> {
     let mut k = format!("AWS4{geheimnis}").into_bytes();
     for t in bereich.split('/') {
@@ -298,20 +320,26 @@ pub fn ableiten(geheimnis: &str, bereich: &str) -> Vec<u8> {
     k
 }
 
+/// HMAC-SHA256 als Hex.
 pub fn signiere(schluessel: &[u8], text: &str) -> String {
     hex::encode(hmac_sha(schluessel, text.as_bytes()))
 }
 
+/// HMAC-SHA256 als Bytes, Baustein für Ableitung und Unterschrift.
 fn hmac_sha(k: &[u8], text: &[u8]) -> Vec<u8> {
     let mut m = Hmac::<Sha256>::new_from_slice(k).expect("HMAC nimmt jede Länge");
     m.update(text);
     m.finalize().into_bytes().to_vec()
 }
 
+/// Vergleich in konstanter Zeit, damit Unterschriften und Tokens nicht über
+/// Antwortzeiten zu erraten sind.
 pub fn gleich(a: &str, b: &str) -> bool {
     a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
+/// Ob die angekündigte Nutzlast ein SHA-256 als Hex ist (und nicht etwa
+/// UNSIGNED-PAYLOAD oder eine Stückelungs-Kennung).
 pub fn ist_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())
 }

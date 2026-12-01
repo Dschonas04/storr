@@ -25,16 +25,16 @@ docker pull ghcr.io/dschonas04/storr:latest   # oder dschohnas/storr:latest
 
 | Tag | Inhalt |
 |---|---|
-| `latest`, `rust`, `2.0`, `2.0.0` | Rust-Fassung (aktuell) |
+| `latest`, `rust`, `2.1`, `2.1.0` | Rust-Fassung (aktuell) |
 | `go`, `1.0`, `1.0.1` | Go-Fassung, Zweig `go`, gleiches Ablageformat |
 
 Einzelprogramm ohne Container: unter [Releases](https://github.com/Dschonas04/storr/releases) für Linux (statisch, x86_64/arm64),
 macOS (Intel/Apple) und Windows, Prüfsummen in `SHA256SUMS`.
 
 ```bash
-tar xzf storr-2.0.0-x86_64-unknown-linux-musl.tar.gz
+tar xzf storr-2.1.0-x86_64-unknown-linux-musl.tar.gz
 STORR_ZUGRIFF=admin STORR_GEHEIMNIS=$(openssl rand -hex 20) STORR_DATEN=./daten \
-  ./storr-2.0.0-x86_64-unknown-linux-musl/storr
+  ./storr-2.1.0-x86_64-unknown-linux-musl/storr
 ```
 
 Beide Fassungen lesen denselben Datenordner, ein Wechsel ist nur ein Tausch des Programms.
@@ -49,6 +49,7 @@ Beide Fassungen lesen denselben Datenordner, ein Wechsel ist nur ein Tausch des 
 | `STORR_ADRESSE` | Lauschadresse | `:9000` |
 | `STORR_REGION` | gemeldete Region | `us-east-1` |
 | `STORR_MAX_GROESSE` | größtes Objekt in Bytes | 5 GiB |
+| `STORR_METRIKEN_TOKEN` | Bearer-Token für `/storr/metriken`; leer = ohne Anmeldung | |
 
 ```json
 [{"zugriff": "nexora-schau", "geheimnis": "…", "eimer": ["nexora-schau"], "nur_lesen": false}]
@@ -58,6 +59,17 @@ Ablage: `eimer/<name>/<ab>/<sha256(schlüssel)>` plus `.json` mit den Metadaten.
 damit kann kein Schlüssel den Datenordner verlassen. Den Index hält Storr im Speicher und liest ihn beim Start ein.
 
 Gesundheit: `GET /storr/gesund` (ohne Anmeldung), im Container `storr --gesund`.
+
+Kennzahlen für Prometheus: `GET /storr/metriken` (seit 2.1.0). Anfragen, Bearbeitungszeit und übertragene Bytes je Methode
+und Statusklasse, dazu Objekte und Bytes je Eimer. Mit `STORR_METRIKEN_TOKEN` nur mit `Authorization: Bearer <token>`.
+
+```yaml
+- job_name: storr
+  scheme: https
+  metrics_path: /storr/metriken
+  authorization: { credentials_file: /etc/prometheus/storr-token }
+  static_configs: [{ targets: ["10.0.2.7:9010"] }]
+```
 
 ```bash
 docker build -t storr .

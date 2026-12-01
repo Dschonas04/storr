@@ -87,11 +87,16 @@ pub struct Speicher {
     eimer: RwLock<HashMap<String, Eimer>>,
 }
 
+/// Plattenfehler protokollieren und als allgemeinen S3-Fehler melden; Pfade
+/// und Details bleiben im Log und gehen nicht an den Klienten.
 fn intern(e: io::Error) -> S3Fehler {
     eprintln!("Speicherfehler: {e}");
     fehler::INTERN
 }
 
+/// Eimernamen nach den S3-Regeln: 3 bis 63 Zeichen, Kleinbuchstaben, Ziffern,
+/// Bindestrich und Punkt, vorne und hinten Buchstabe oder Ziffer. Damit kann
+/// ein Eimername auch kein `..` oder `/` als Pfadteil enthalten.
 pub fn gueltiger_eimer(n: &str) -> bool {
     let b = n.as_bytes();
     let rand = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
@@ -102,20 +107,27 @@ pub fn gueltiger_eimer(n: &str) -> bool {
         && !n.contains("..")
 }
 
+/// Objektschlüssel: nicht leer, höchstens 1024 Bytes, keine Nullbytes. Mehr
+/// muss nicht geprüft werden, denn auf der Platte steht nur ihr SHA-256.
 pub fn gueltiger_schluessel(k: &str) -> bool {
     !k.is_empty() && k.len() <= 1024 && !k.contains('\0')
 }
 
+/// Upload-IDs sind 24 Zufallsbytes als Hex; alles andere wird gar nicht erst
+/// als Ordnername benutzt.
 pub fn gueltige_id(id: &str) -> bool {
     id.len() == 48 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+/// `n` Bytes aus dem Zufallsgenerator des Systems als Hex-Text.
 pub fn zufall_hex(n: usize) -> String {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b).expect("Zufall");
     hex::encode(b)
 }
 
+/// Schreibt eine kleine Datei so, dass Leser nur alt oder neu sehen, nie halb:
+/// erst in tmp/, dann fsync, dann rename über das Ziel.
 fn schreibe_atomar(tmp: &Path, ziel: &Path, inhalt: &[u8]) -> io::Result<()> {
     let pfad = tmp.join(format!("meta-{}", zufall_hex(8)));
     let mut f = fs::File::create(&pfad)?;
@@ -130,6 +142,8 @@ fn schreibe_atomar(tmp: &Path, ziel: &Path, inhalt: &[u8]) -> io::Result<()> {
 }
 
 impl Speicher {
+    /// Öffnet (oder legt an) den Datenordner, räumt tmp/ von abgebrochenen
+    /// Schreibvorgängen und liest alle Eimer samt Metadaten in den Index.
     pub fn oeffne(wurzel: impl Into<PathBuf>) -> io::Result<Self> {
         let wurzel = wurzel.into();
         for d in ["eimer", "teile", "tmp"] {
@@ -151,10 +165,15 @@ impl Speicher {
         })
     }
 
+    /// Ordner für Zwischendateien. Liegt auf derselben Platte wie die Objekte,
+    /// damit das abschließende rename atomar bleibt.
     pub fn tmp(&self) -> PathBuf {
         self.wurzel.join("tmp")
     }
 
+    /// Ablageort eines Objekts: eimer/<name>/<2 Zeichen>/<sha256(schlüssel)>.
+    /// Der Schlüssel selbst landet nie im Dateinamen, also kann kein Schlüssel
+    /// wie `../../etc` den Datenordner verlassen.
     fn pfad(&self, eimer: &str, schluessel: &str) -> PathBuf {
         let x = hex::encode(Sha256::digest(schluessel.as_bytes()));
         self.wurzel.join("eimer").join(eimer).join(&x[..2]).join(x)
@@ -162,6 +181,7 @@ impl Speicher {
 
     // ---- Eimer ----
 
+    /// Alle Eimer mit Anlagezeit, nach Namen sortiert.
     pub fn eimer_liste(&self) -> Vec<(String, DateTime<Utc>)> {
         let m = self.eimer.read().unwrap();
         let mut l: Vec<_> = m.values().map(|e| (e.name.clone(), e.angelegt)).collect();
@@ -169,10 +189,13 @@ impl Speicher {
         l
     }
 
+    /// Ob ein Eimer existiert (nur Index, ohne Plattenzugriff).
     pub fn gibt_eimer(&self, name: &str) -> bool {
         self.eimer.read().unwrap().contains_key(name)
     }
 
+    /// Legt einen Eimer an: Namen prüfen, Ordner und eimer.json schreiben, dann
+    /// in den Index aufnehmen.
     pub fn lege_eimer_an(&self, name: &str) -> Result<(), S3Fehler> {
         if !gueltiger_eimer(name) {
             return Err(fehler::EIMER_NAME);
@@ -201,6 +224,8 @@ impl Speicher {
         Ok(())
     }
 
+    /// Löscht einen leeren Eimer; mit Objekten darin lehnt S3 das ab
+    /// (BucketNotEmpty), Storr ebenso.
     pub fn loesche_eimer(&self, name: &str) -> Result<(), S3Fehler> {
         let mut m = self.eimer.write().unwrap();
         let e = m.get(name).ok_or(fehler::KEIN_EIMER)?;
@@ -214,6 +239,7 @@ impl Speicher {
 
     // ---- Objekte ----
 
+    /// Metadaten eines Objekts aus dem Index (für HEAD und Bedingungen).
     pub fn kopf(&self, eimer: &str, schluessel: &str) -> Result<Objekt, S3Fehler> {
         let m = self.eimer.read().unwrap();
         let e = m.get(eimer).ok_or(fehler::KEIN_EIMER)?;
@@ -261,6 +287,8 @@ impl Speicher {
         Ok(o)
     }
 
+    /// Entfernt ein Objekt aus Index und Platte. Erst der Index, damit ein
+    /// gleichzeitiger Leser es nicht mehr findet, dann Datei und .json.
     pub fn loesche(&self, eimer: &str, schluessel: &str) -> Result<(), S3Fehler> {
         let mut m = self.eimer.write().unwrap();
         let e = m.get_mut(eimer).ok_or(fehler::KEIN_EIMER)?;
@@ -330,6 +358,8 @@ impl Speicher {
         Ok(a)
     }
 
+    /// Je Eimer Anzahl Objekte und Summe der Größen, für das Startprotokoll und
+    /// /storr/metriken.
     pub fn belegung(&self) -> Vec<(String, usize, u64)> {
         let m = self.eimer.read().unwrap();
         let mut l: Vec<_> = m
@@ -348,10 +378,13 @@ impl Speicher {
 
     // ---- Multipart ----
 
+    /// Ordner eines laufenden Multipart-Uploads unter teile/<id>.
     fn upload_ordner(&self, id: &str) -> PathBuf {
         self.wurzel.join("teile").join(id)
     }
 
+    /// Startet einen Multipart-Upload: neue Zufalls-ID, Ordner anlegen und
+    /// upload.json mit Ziel, Typ und Köpfen ablegen.
     pub fn beginne_upload(
         &self,
         eimer: &str,
@@ -386,6 +419,8 @@ impl Speicher {
         Ok(u)
     }
 
+    /// Lädt einen laufenden Upload und prüft, dass er zu Eimer und Schlüssel der
+    /// Anfrage gehört; sonst könnte man mit fremder ID Teile unterschieben.
     pub fn upload(&self, eimer: &str, schluessel: &str, id: &str) -> Result<Upload, S3Fehler> {
         if !gueltige_id(id) {
             return Err(fehler::KEIN_UPLOAD);
@@ -399,6 +434,7 @@ impl Speicher {
         Ok(u)
     }
 
+    /// Alle laufenden Uploads eines Eimers (ListMultipartUploads).
     pub fn uploads(&self, eimer: &str) -> Vec<Upload> {
         let mut l: Vec<Upload> = fs::read_dir(self.wurzel.join("teile"))
             .into_iter()
@@ -412,6 +448,8 @@ impl Speicher {
         l
     }
 
+    /// Übernimmt ein empfangenes Teil aus tmp/ als teil-<nummer>; ein Teil mit
+    /// gleicher Nummer wird ersetzt, wie bei S3.
     pub fn lege_teil_ab(
         &self,
         u: &Upload,
@@ -445,6 +483,7 @@ impl Speicher {
         Ok(t)
     }
 
+    /// Alle abgelegten Teile eines Uploads, nach Nummer sortiert.
     pub fn teile(&self, u: &Upload) -> Vec<Teil> {
         let mut l: Vec<Teil> = fs::read_dir(self.upload_ordner(&u.id))
             .into_iter()
@@ -461,6 +500,9 @@ impl Speicher {
         l
     }
 
+    /// Schließt einen Upload ab: prüft Reihenfolge, ETags und Mindestgröße der
+    /// gewünschten Teile, fügt sie zu einem Objekt zusammen und berechnet den
+    /// Multipart-ETag (MD5 über die Teil-MD5s plus `-<anzahl>`).
     pub fn schliesse_upload(
         &self,
         u: &Upload,
@@ -522,6 +564,7 @@ impl Speicher {
         Ok(o)
     }
 
+    /// Bricht einen Upload ab und löscht seine Teile.
     pub fn brich_ab(&self, u: &Upload) {
         let _ = fs::remove_dir_all(self.upload_ordner(&u.id));
     }
@@ -553,6 +596,9 @@ impl Speicher {
     }
 }
 
+/// Liest einen Eimer beim Start: eimer.json für die Anlagezeit, dann jede
+/// Objekt-.json. Kaputte oder verwaiste Dateien werden übersprungen statt den
+/// Start zu verhindern.
 fn lade_eimer(ordner: &Path, name: &str) -> io::Result<Eimer> {
     let angelegt = fs::read(ordner.join("eimer.json"))
         .ok()

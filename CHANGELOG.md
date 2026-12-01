@@ -1,0 +1,16 @@
+# Changelog
+
+## [2.1.0] - 2026-12-01
+
+- Kennzahlen für Prometheus unter `/storr/metriken`, optional mit `STORR_METRIKEN_TOKEN` geschützt.
+- Baut jetzt auch für Windows (SIGTERM nur unter Unix).
+- Einzelprogramme für Linux, macOS und Windows am Release, Container auf ghcr.io und Docker Hub.
+- Ausführliche Kommentare im Quelltext.
+
+## [2.0.0] - 2026-12-01
+
+- Neuschreiben in Rust (tokio + hyper), gleiches Ablageformat wie 1.x, Image 2,4 MB.
+
+## [1.0.1] - 2026-12-01
+
+- Go-Fassung, heute auf dem Zweig `go`.

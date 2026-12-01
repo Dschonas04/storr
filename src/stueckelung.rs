@@ -32,6 +32,8 @@ pub struct Senke {
 }
 
 impl Senke {
+    /// Neue Senke mit Ziel, Größengrenze und, falls die Nutzlast signiert ist,
+    /// mitlaufendem SHA-256.
     pub fn neu(ziel: Ziel, max: u64, mit_sha: bool) -> Self {
         Senke {
             ziel,
@@ -42,6 +44,8 @@ impl Senke {
         }
     }
 
+    /// Nimmt Bytes an: Größe prüfen, MD5 (für den ETag) und ggf. SHA-256
+    /// fortschreiben, dann ins Ziel schreiben.
     async fn schreibe(&mut self, b: &[u8]) -> Result<(), S3Fehler> {
         self.anzahl += b.len() as u64;
         if self.anzahl > self.max {
@@ -60,10 +64,12 @@ impl Senke {
         }
     }
 
+    /// MD5 über alles Geschriebene, Grundlage des ETags.
     pub fn md5(&self) -> [u8; 16] {
         self.md5.clone().finalize().into()
     }
 
+    /// SHA-256 über alles Geschriebene als Hex, falls mitgerechnet.
     pub fn sha_hex(&self) -> Option<String> {
         self.sha.clone().map(|s| hex::encode(s.finalize()))
     }
@@ -84,6 +90,8 @@ pub async fn kopiere<R: AsyncRead + Unpin>(r: &mut R, senke: &mut Senke) -> Resu
     }
 }
 
+/// Liest eine Kopfzeile eines Stücks, höchstens MAX_ZEILE Bytes. So kann ein
+/// Klient mit einer endlosen Zeile keinen Speicher aufbrauchen.
 async fn zeile<R: AsyncBufRead + Unpin>(r: &mut R) -> Result<Option<String>, S3Fehler> {
     let mut b = Vec::new();
     // take begrenzt, was read_until überhaupt lesen darf.
