@@ -1,6 +1,6 @@
 # Storr
 
-Kleiner S3-kompatibler Objektspeicher in Go, ohne Abhängigkeiten außer der Standardbibliothek.
+Kleiner S3-kompatibler Objektspeicher in Rust (tokio + hyper), statisch gebaut, Image 2,4 MB.
 Gedacht als Ersatz für MinIO im Homelab: Nexora legt dort Anhänge ab, `mc` und `rclone` funktionieren ebenfalls.
 
 ## Was Storr kann
@@ -33,11 +33,22 @@ TLS übernimmt der vorgeschaltete Proxy (Caddy).
 Ablage: `eimer/<name>/<ab>/<sha256(schlüssel)>` plus `.json` mit den Metadaten. Der Schlüssel landet nie im Dateinamen,
 damit kann kein Schlüssel den Datenordner verlassen. Den Index hält Storr im Speicher und liest ihn beim Start ein.
 
-Gesundheit: `GET /storr/gesund` (ohne Anmeldung), im Container `storr -gesund`.
+Gesundheit: `GET /storr/gesund` (ohne Anmeldung), im Container `storr --gesund`.
+
+```bash
+docker build -t storr .
+docker run -d -p 127.0.0.1:9000:9000 -e STORR_ZUGRIFF=admin -e STORR_GEHEIMNIS=$(openssl rand -hex 20) -v storr:/daten storr
+```
 
 ## Tests
 
 ```bash
-go test .                                   # Signatur (AWS-Testvektoren), Stücke, Speicher
+cargo test                                   # Signatur (AWS-Testvektoren), Stücke, Speicher, Bereiche
 STORR_TEST_ADRESSE=127.0.0.1:19000 go test ./kompat/...   # gegen laufenden Storr mit minio-go
 ```
+
+`kompat/` prüft Storr von außen mit dem minio-go-Klienten, direkt und hinter einem TLS-Proxy.
+
+## Lizenz
+
+MIT
