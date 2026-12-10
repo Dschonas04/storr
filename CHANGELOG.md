@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.1.1] - 2026-12-10
+
+- Abhängigkeiten aktualisiert: sha2 0.11, hmac 0.13, md-5 0.11, base64 0.23, getrandom 0.4.
+- Geprüft mit minio-go gegen den laufenden Dienst.
+
 ## [2.1.0] - 2026-12-01
 
 - Kennzahlen für Prometheus unter `/storr/metriken`, optional mit `STORR_METRIKEN_TOKEN` geschützt.

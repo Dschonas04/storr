@@ -1,6 +1,6 @@
 [package]
 name = "storr"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 description = "Kleiner S3-kompatibler Objektspeicher"
 license = "MIT"
