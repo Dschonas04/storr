@@ -1,6 +1,6 @@
 module storr/kompat
 
-go 1.27.4
+go 1.27.5
 
 require github.com/minio/minio-go/v7 v7.3.0
 
