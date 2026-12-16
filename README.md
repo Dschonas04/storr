@@ -1,35 +1,42 @@
 # Storr
 
-Kleiner S3-kompatibler Objektspeicher in Rust (tokio + hyper), statisch gebaut, Image 2,4 MB.
-Gedacht als Ersatz für MinIO im Homelab: Nexora legt dort Anhänge ab, `mc` und `rclone` funktionieren ebenfalls.
+English · [Deutsch](README.de.md)
 
-## Was Storr kann
+[![Release](https://img.shields.io/github/v/release/Dschonas04/storr?style=flat-square)](https://github.com/Dschonas04/storr/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Image](https://img.shields.io/badge/ghcr.io-dschonas04%2Fstorr-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/Dschonas04/storr/pkgs/container/storr)
 
-- Signature V4 (Authorization-Kopf und vorsignierte Adressen), auch gestückelt signierte Uploads (`aws-chunked`)
-- Eimer anlegen, prüfen, auflisten, löschen; `?location`
-- Objekte schreiben, lesen (mit `Range` und Bedingungen), Kopf, löschen, kopieren, Mehrfachlöschen
-- ListObjects V1 und V2 mit Präfix, Trenner und Blättern
-- Multipart-Uploads (anlegen, Teile, abschließen, abbrechen, auflisten); liegengebliebene werden nach 7 Tagen entfernt
-- Zugänge mit Beschränkung auf bestimmte Eimer und optional nur Lesen
+A small S3-compatible object store in Rust (tokio + hyper), statically linked, 2.4 MB image.
+Built as a MinIO replacement for a homelab: Nexora stores its attachments there, and `mc` and
+`rclone` work as well.
 
-Bewusst nicht: Versionierung, Richtlinien, Replikation, serverseitige Verschlüsselung, Signature V2, Weboberfläche.
-TLS übernimmt der vorgeschaltete Proxy (Caddy).
+## What Storr does
+
+- Signature V4 (Authorization header and presigned URLs), including chunked signed uploads (`aws-chunked`)
+- Create, check, list and delete buckets; `?location`
+- Put, get (with `Range` and conditions), head, delete, copy and multi-delete objects
+- ListObjects V1 and V2 with prefix, delimiter and pagination
+- Multipart uploads (create, parts, complete, abort, list); abandoned ones are removed after 7 days
+- Access keys limited to certain buckets and optionally read-only
+
+Left out on purpose: versioning, policies, replication, server-side encryption, Signature V2,
+web interface. TLS is done by a reverse proxy in front (e.g. Caddy).
 
 ## Installation
 
-Container (linux/amd64 und linux/arm64), gleich auf GitHub und Docker Hub:
+Container (linux/amd64 and linux/arm64), the same on GitHub and Docker Hub:
 
 ```bash
-docker pull ghcr.io/dschonas04/storr:latest   # oder dschohnas/storr:latest
+docker pull ghcr.io/dschonas04/storr:latest   # or dschohnas/storr:latest
 ```
 
-| Tag | Inhalt |
+| Tag | Content |
 |---|---|
-| `latest`, `rust`, `2.1`, `2.1.0` | Rust-Fassung (aktuell) |
-| `go`, `1.0`, `1.0.1` | Go-Fassung, Zweig `go`, gleiches Ablageformat |
+| `latest`, `rust`, `2.1`, `2.1.0` | Rust version (current) |
+| `go`, `1.0`, `1.0.1` | Go version, branch `go`, same storage format |
 
-Einzelprogramm ohne Container: unter [Releases](https://github.com/Dschonas04/storr/releases) für Linux (statisch, x86_64/arm64),
-macOS (Intel/Apple) und Windows, Prüfsummen in `SHA256SUMS`.
+Single binary without a container: see [Releases](https://github.com/Dschonas04/storr/releases)
+for Linux (static, x86_64/arm64), macOS (Intel/Apple) and Windows, checksums in `SHA256SUMS`.
 
 ```bash
 tar xzf storr-2.1.0-x86_64-unknown-linux-musl.tar.gz
@@ -37,38 +44,42 @@ STORR_ZUGRIFF=admin STORR_GEHEIMNIS=$(openssl rand -hex 20) STORR_DATEN=./daten 
   ./storr-2.1.0-x86_64-unknown-linux-musl/storr
 ```
 
-Beide Fassungen lesen denselben Datenordner, ein Wechsel ist nur ein Tausch des Programms.
+Both versions read the same data folder, switching is just swapping the binary.
 
-## Betrieb
+## Running
 
-| Variable | Bedeutung | Vorgabe |
+| Variable | Meaning | Default |
 |---|---|---|
-| `STORR_ZUGRIFF` / `STORR_GEHEIMNIS` | Hauptzugang, darf alles | |
-| `STORR_SCHLUESSEL` | JSON-Datei mit weiteren Zugängen | |
-| `STORR_DATEN` | Datenordner | `/daten` |
-| `STORR_ADRESSE` | Lauschadresse | `:9000` |
-| `STORR_REGION` | gemeldete Region | `us-east-1` |
-| `STORR_MAX_GROESSE` | größtes Objekt in Bytes | 5 GiB |
-| `STORR_METRIKEN_TOKEN` | Bearer-Token für `/storr/metriken`; leer = ohne Anmeldung | |
+| `STORR_ZUGRIFF` / `STORR_GEHEIMNIS` | Main access key and secret, may do everything | |
+| `STORR_SCHLUESSEL` | JSON file with more access keys | |
+| `STORR_DATEN` | Data folder | `/daten` |
+| `STORR_ADRESSE` | Listen address | `:9000` |
+| `STORR_REGION` | Reported region | `us-east-1` |
+| `STORR_MAX_GROESSE` | Largest object in bytes | 5 GiB |
+| `STORR_METRIKEN_TOKEN` | Bearer token for `/storr/metriken`; empty = no auth | |
 
 ```json
-[{"zugriff": "nexora-schau", "geheimnis": "…", "eimer": ["nexora-schau"], "nur_lesen": false}]
+[{"zugriff": "reader", "geheimnis": "…", "eimer": ["backups"], "nur_lesen": true}]
 ```
 
-Ablage: `eimer/<name>/<ab>/<sha256(schlüssel)>` plus `.json` mit den Metadaten. Der Schlüssel landet nie im Dateinamen,
-damit kann kein Schlüssel den Datenordner verlassen. Den Index hält Storr im Speicher und liest ihn beim Start ein.
+(`zugriff` = access key, `geheimnis` = secret, `eimer` = buckets, `nur_lesen` = read-only.)
 
-Gesundheit: `GET /storr/gesund` (ohne Anmeldung), im Container `storr --gesund`.
+Storage layout: `eimer/<name>/<ab>/<sha256(key)>` plus a `.json` with the metadata. The object
+key never ends up in a file name, so no key can escape the data folder. Storr keeps the index
+in memory and reads it on start.
 
-Kennzahlen für Prometheus: `GET /storr/metriken` (seit 2.1.0). Anfragen, Bearbeitungszeit und übertragene Bytes je Methode
-und Statusklasse, dazu Objekte und Bytes je Eimer. Mit `STORR_METRIKEN_TOKEN` nur mit `Authorization: Bearer <token>`.
+Health: `GET /storr/gesund` (no auth), inside the container `storr --gesund`.
+
+Prometheus metrics: `GET /storr/metriken` (since 2.1.0). Requests, latency and transferred
+bytes per method and status class, plus objects and bytes per bucket. With
+`STORR_METRIKEN_TOKEN` only with `Authorization: Bearer <token>`.
 
 ```yaml
 - job_name: storr
   scheme: https
   metrics_path: /storr/metriken
   authorization: { credentials_file: /etc/prometheus/storr-token }
-  static_configs: [{ targets: ["10.0.2.7:9010"] }]
+  static_configs: [{ targets: ["192.168.1.10:9000"] }]
 ```
 
 ```bash
@@ -79,12 +90,12 @@ docker run -d -p 127.0.0.1:9000:9000 -e STORR_ZUGRIFF=admin -e STORR_GEHEIMNIS=$
 ## Tests
 
 ```bash
-cargo test                                   # Signatur (AWS-Testvektoren), Stücke, Speicher, Bereiche
-STORR_TEST_ADRESSE=127.0.0.1:19000 go test ./kompat/...   # gegen laufenden Storr mit minio-go
+cargo test                                   # signature (AWS test vectors), chunks, storage, ranges
+STORR_TEST_ADRESSE=127.0.0.1:19000 go test ./kompat/...   # against a running Storr with minio-go
 ```
 
-`kompat/` prüft Storr von außen mit dem minio-go-Klienten, direkt und hinter einem TLS-Proxy.
+`kompat/` tests Storr from the outside with the minio-go client, directly and behind a TLS proxy.
 
-## Lizenz
+## License
 
 MIT
