@@ -6,10 +6,8 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
-use hmac::{Hmac, KeyInit, Mac};
 use hyper::HeaderMap;
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 use crate::Schluessel;
 use crate::fehler::{self, S3Fehler};
@@ -322,20 +320,18 @@ pub fn ableiten(geheimnis: &str, bereich: &str) -> Vec<u8> {
 
 /// HMAC-SHA256 als Hex.
 pub fn signiere(schluessel: &[u8], text: &str) -> String {
-    hex::encode(hmac_sha(schluessel, text.as_bytes()))
+    baukasten::sicher::hmac_hex(schluessel, text.as_bytes())
 }
 
 /// HMAC-SHA256 als Bytes, Baustein für Ableitung und Unterschrift.
 fn hmac_sha(k: &[u8], text: &[u8]) -> Vec<u8> {
-    let mut m = Hmac::<Sha256>::new_from_slice(k).expect("HMAC nimmt jede Länge");
-    m.update(text);
-    m.finalize().into_bytes().to_vec()
+    baukasten::sicher::hmac_sha256(k, text).to_vec()
 }
 
 /// Vergleich in konstanter Zeit, damit Unterschriften und Tokens nicht über
 /// Antwortzeiten zu erraten sind.
 pub fn gleich(a: &str, b: &str) -> bool {
-    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+    baukasten::sicher::gleich_text(a, b)
 }
 
 /// Ob die angekündigte Nutzlast ein SHA-256 als Hex ist (und nicht etwa

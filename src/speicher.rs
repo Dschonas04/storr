@@ -120,11 +120,7 @@ pub fn gueltige_id(id: &str) -> bool {
 }
 
 /// `n` Bytes aus dem Zufallsgenerator des Systems als Hex-Text.
-pub fn zufall_hex(n: usize) -> String {
-    let mut b = vec![0u8; n];
-    getrandom::fill(&mut b).expect("Zufall");
-    hex::encode(b)
-}
+pub use baukasten::sicher::zufall_hex;
 
 /// Schreibt eine kleine Datei so, dass Leser nur alt oder neu sehen, nie halb:
 /// erst in tmp/, dann fsync, dann rename über das Ziel.
