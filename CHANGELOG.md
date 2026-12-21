@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.1.2] - 2026-12-21
+
+- HMAC-SHA256, Vergleich in konstanter Zeit und Zufall kommen aus dem Rust-Baukasten (Crate `baukasten`, rust-v0.1.1). Verhalten unverändert.
+- Abhängigkeiten aktualisiert: chrono 0.4.46, tokio 1.54.2.
+
 ## [2.1.1] - 2026-12-10
 
 - Abhängigkeiten aktualisiert: sha2 0.11, hmac 0.13, md-5 0.11, base64 0.23, getrandom 0.4.
