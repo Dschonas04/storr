@@ -124,24 +124,8 @@ pub fn pruefe_kopf(
         return Err(fehler::NICHT_UNTERSTUETZT);
     }
     let sch = z.schluessel(zugriff).ok_or(fehler::UNBEKANNT)?;
-    let liste: Vec<&str> = signiert.split(';').collect();
-    if !liste.contains(&"host") {
-        return Err(fehler::KOPF);
-    }
-    let kanonisch = kanonische_anfrage(a, &kanonische_query(a.query, None), &liste, nutzlast);
-    let signierer = ableiten(&sch.geheimnis, bereich);
-    let erwartet = signiere(&signierer, &zu_signieren(zeit, bereich, &kanonisch));
-    if !gleich(&erwartet, signatur) {
-        return Err(fehler::SIGNATUR);
-    }
-    Ok(Unterschrift {
-        schluessel: sch,
-        zeit,
-        bereich: bereich.to_string(),
-        signatur: erwartet,
-        nutzlast: nutzlast.to_string(),
-        signierer,
-    })
+    let query = kanonische_query(a.query, None);
+    vergleiche(a, sch, zeit, bereich, signiert, &query, nutzlast, signatur)
 }
 
 /// Signatur einer vorsignierten Adresse: wie beim Kopf, aber alles steht in
@@ -176,30 +160,42 @@ pub fn pruefe_vorsigniert(
         return Err(fehler::KOPF);
     }
     let sch = z.schluessel(zugriff).ok_or(fehler::UNBEKANNT)?;
-    let liste: Vec<&str> = wert(q, "X-Amz-SignedHeaders")
-        .unwrap_or("")
-        .split(';')
-        .collect();
-    if !liste.contains(&"host") {
-        return Err(fehler::KOPF);
-    }
     let nutzlast = wert(q, "X-Amz-Content-Sha256").unwrap_or(OHNE_NUTZLAST);
     if nutzlast != OHNE_NUTZLAST && !ist_hash(nutzlast) {
         return Err(fehler::NICHT_UNTERSTUETZT);
     }
-    let kanonisch = kanonische_anfrage(
-        a,
-        &kanonische_query(q, Some("X-Amz-Signature")),
-        &liste,
-        nutzlast,
-    );
-    let signierer = ableiten(&sch.geheimnis, bereich);
+    let signiert = wert(q, "X-Amz-SignedHeaders").unwrap_or("");
+    let signatur = wert(q, "X-Amz-Signature").unwrap_or("");
+    let query = kanonische_query(q, Some("X-Amz-Signature"));
+    vergleiche(a, sch, zeit, bereich, signiert, &query, nutzlast, signatur)
+}
+
+/// Gemeinsamer Schluss beider Wege: die Anfrage kanonisch nachbauen, selbst
+/// unterschreiben und mit der mitgeschickten Signatur vergleichen. Der
+/// Host-Kopf muss unterschrieben sein.
+#[allow(clippy::too_many_arguments)]
+fn vergleiche(
+    a: &Anfrage,
+    schluessel: Arc<Schluessel>,
+    zeit: DateTime<Utc>,
+    bereich: &str,
+    signiert: &str,
+    query: &str,
+    nutzlast: &str,
+    signatur: &str,
+) -> Result<Unterschrift, S3Fehler> {
+    let liste: Vec<&str> = signiert.split(';').collect();
+    if !liste.contains(&"host") {
+        return Err(fehler::KOPF);
+    }
+    let kanonisch = kanonische_anfrage(a, query, &liste, nutzlast);
+    let signierer = ableiten(&schluessel.geheimnis, bereich);
     let erwartet = signiere(&signierer, &zu_signieren(zeit, bereich, &kanonisch));
-    if !gleich(&erwartet, wert(q, "X-Amz-Signature").unwrap_or("")) {
+    if !gleich(&erwartet, signatur) {
         return Err(fehler::SIGNATUR);
     }
     Ok(Unterschrift {
-        schluessel: sch,
+        schluessel,
         zeit,
         bereich: bereich.to_string(),
         signatur: erwartet,
