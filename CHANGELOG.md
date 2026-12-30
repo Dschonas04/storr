@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.3] - 2026-12-30
+
+- Abhängigkeiten aktualisiert.
+
 ## [2.1.2] - 2026-12-21
 
 - HMAC-SHA256, Vergleich in konstanter Zeit und Zufall kommen aus dem Rust-Baukasten (Crate `baukasten`, rust-v0.1.1). Verhalten unverändert.
